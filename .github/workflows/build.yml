@@ -17,7 +17,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      should_build: ${{ steps.plan.outputs.should_build }}
+      should_build: ${{ steps.fingerprint.outputs.should_build || 'false' }}
       bundle_id: ${{ steps.upload.outputs.artifact-id }}
       release_tag: ${{ steps.plan.outputs.release_tag }}
       previous_release_id: ${{ steps.plan.outputs.previous_release_id }}
@@ -52,18 +52,24 @@ jobs:
                       out.write("should_build=false\n")
                   raise SystemExit(0)
           previous = ""
+          previous_fingerprint = ""
           if last:
               matches = re.findall(r"(?m)^(?:- )?Mesa: \[`?([0-9a-f]{7,40})`?\]\(https://gitlab\.freedesktop\.org/mesa/mesa/-/commit/([0-9a-f]{40})\)[ \t]*\r?$", last.get("body") or "")
               if len(matches) != 1 or not matches[0][1].startswith(matches[0][0]):
                   raise SystemExit("Previous published release has no unique valid Mesa commit marker")
               previous = matches[0][1]
+              markers = re.findall(r"(?mi)^[ 	]*(?:[-*+] +)?Build inputs\b[^\r\n]*", last.get("body") or "")
+              if markers:
+                  if len(markers) != 1 or not (marker := re.fullmatch(r"- Build inputs: `([0-9a-f]{64})`[ \t]*", markers[0])):
+                      raise SystemExit("Previous published release has no unique valid build input fingerprint")
+                  previous_fingerprint = marker[1]
           tags = [r["tag_name"] for r in releases]
           tags += [ref.removeprefix("refs/tags/") for ref in (temporary / "tags.txt").read_text().splitlines()]
           prefix = "turnip-" + os.environ["RELEASE_DAY"] + "-R"
           revisions = [int(m[1]) for tag in tags if (m := re.fullmatch(re.escape(prefix) + r"([1-9][0-9]*)", tag))]
           tag = prefix + str(max(revisions, default=0) + 1)
           with open(os.environ["GITHUB_ENV"], "a") as out:
-              out.write(f"PREVIOUS_MESA_SHA={previous}\nRELEASE_TAG={tag}\n")
+              out.write(f"PREVIOUS_MESA_SHA={previous}\nPREVIOUS_BUILD_INPUT_FINGERPRINT={previous_fingerprint}\nRELEASE_TAG={tag}\n")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write("should_build=true\n")
               out.write(f"release_tag={tag}\n")
@@ -74,22 +80,36 @@ jobs:
         if: steps.plan.outputs.should_build == 'true'
         run: bash scripts/prepare-source.sh "$RUNNER_TEMP/mesa" "$RUNNER_TEMP/manifest"
 
-      - name: Install Android NDK and build dependencies
+      - name: Check build inputs
         if: steps.plan.outputs.should_build == 'true'
+        id: fingerprint
+        run: |
+          python3 scripts/input-fingerprint.py "$RUNNER_TEMP/manifest"
+          fingerprint=$(cat "$RUNNER_TEMP/manifest/input-fingerprint.txt")
+          echo "Build inputs: $fingerprint"
+          if [[ "$GITHUB_EVENT_NAME" == schedule && "$fingerprint" == "$PREVIOUS_BUILD_INPUT_FINGERPRINT" ]]; then
+            echo "Mesa, MRs, patches and build scripts are unchanged since the last release. Skipping build."
+            echo 'should_build=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'should_build=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Android NDK and build dependencies
+        if: steps.fingerprint.outputs.should_build == 'true'
         run: bash scripts/install-deps.sh
 
       - name: Build ARM64 KGSL driver
-        if: steps.plan.outputs.should_build == 'true'
+        if: steps.fingerprint.outputs.should_build == 'true'
         run: bash scripts/build-turnip.sh "$RUNNER_TEMP/mesa" "$RUNNER_TEMP/build" "$RUNNER_TEMP/libvulkan_freedreno.so"
 
       - name: Package the driver and generate release notes
-        if: steps.plan.outputs.should_build == 'true'
+        if: steps.fingerprint.outputs.should_build == 'true'
         run: |
           python3 scripts/package.py --mesa "$RUNNER_TEMP/mesa" \
             --manifest "$RUNNER_TEMP/manifest" --driver "$RUNNER_TEMP/libvulkan_freedreno.so" --out dist
 
       - name: Save release bundle
-        if: steps.plan.outputs.should_build == 'true'
+        if: steps.fingerprint.outputs.should_build == 'true'
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

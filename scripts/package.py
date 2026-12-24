@@ -104,6 +104,9 @@ def add(z, name, data):
 
 def package(mesa, manifest, driver, out):
     shortsha = "[0-9a-f]{40}"
+    fingerprint = (manifest / "input-fingerprint.txt").read_text(encoding="utf-8")
+    require(re.fullmatch(r"[0-9a-f]{64}\n?", fingerprint), "invalid input-fingerprint.txt")
+    fingerprint = fingerprint.rstrip("\n")
     base, head, tree = [line(manifest / f, shortsha)
                         for f in ("mesa-sha.txt", "source-sha.txt", "source-tree.txt")]
     actual = subprocess.check_output(["git", "-C", str(mesa), "rev-parse", "HEAD", "HEAD^{tree}"],
@@ -125,10 +128,14 @@ def package(mesa, manifest, driver, out):
         title = re.sub(r"([\\`*_{}\[\]])", r"\\\1", html.escape(title, quote=False)).replace("@", "&#64;")
         mr_notes.append(f"- [!{iid}]({url}) — {title} ({status}) · [head `{sha[:12]}`]({MESA_URL}/-/commit/{sha})")
     patch_notes = []
-    for filename, digest in rows(manifest / "patches.tsv", ("filename", "sha256")):
+    patch_statuses = {"applied": "applied", "already-applied": "already applied (skipped)",
+                      "conflict-skipped": "**conflict — skipped**",
+                      "ambiguous-skipped": "**ambiguous — skipped**"}
+    for filename, digest, status in rows(manifest / "patches.tsv", ("filename", "sha256", "status")):
         require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+ -]*\.patch", filename)
-                and re.fullmatch("[0-9a-f]{64}", digest), "invalid patch in source manifest")
-        patch_notes.append(f"- `patches/{filename}`")
+                and re.fullmatch("[0-9a-f]{64}", digest)
+                and status in patch_statuses, "invalid patch in source manifest")
+        patch_notes.append(f"- `patches/{filename}` — {patch_statuses[status]}")
     data = driver.read_bytes()
     api = android_api(data)
     meta = {"schemaVersion": 1, "name": name, "vendor": "Mesa",
@@ -150,6 +157,7 @@ def package(mesa, manifest, driver, out):
         "", "### Merge requests", *(mr_notes or ["None."]), "",
         "### Patches", *(patch_notes or ["None."]), "",
         "<details><summary>Build details</summary>", "",
+        f"- Build inputs: `{fingerprint}`",
         f"- Prepared commit: `{head}` · tree `{tree}`",
         f"- NDK: `{ndk_rev[1]}` · SDK: `{sdk}`", *recipe_rows,
         "",

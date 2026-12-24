@@ -13,7 +13,8 @@ done
 
 url=https://gitlab.freedesktop.org/mesa/mesa
 api=https://gitlab.freedesktop.org/api/v4/projects/mesa%2Fmesa
-[[ -f $root/mrs.txt && -d $root/patches ]] || die 'expected mrs.txt and patches/'
+[[ -f $root/mrs.txt ]] || die 'expected mrs.txt'
+[[ ! -L $root/patches && ( ! -e $root/patches || -d $root/patches ) ]] || die 'expected patches/ to be a directory if present'
 declare -a mrs=()
 declare -A seen=()
 while IFS= read -r line || [[ -n $line ]]; do
@@ -53,7 +54,7 @@ GIT_COMMITTER_DATE=$(g show -s --format=%cI HEAD)
 export GIT_COMMITTER_DATE GIT_AUTHOR_DATE="$GIT_COMMITTER_DATE"
 printf '%s\n' "$upstream" > "$stage/mesa-sha.txt"
 printf 'iid\tstatus\thead_sha\turl\ttitle\n' > "$stage/mrs.tsv"
-printf 'filename\tsha256\n' > "$stage/patches.tsv"
+printf 'filename\tsha256\tstatus\n' > "$stage/patches.tsv"
 
 for n in "${mrs[@]}"; do
     link="$url/-/merge_requests/$n"
@@ -96,21 +97,85 @@ for n in "${mrs[@]}"; do
     printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$status" "$head" "$link" "$title" >> "$stage/mrs.tsv"
 done
 
+require_clean() {
+    local changes
+    changes=$(g status --porcelain) || die "could not check source status: $*"
+    [[ -z $changes ]] || die "unexpected changes $*"
+}
+
+check_patch() {
+    local direction=$1 rc
+    shift
+    if g apply --check --index "$@" -- "$diff" > "$stage/$direction.log" 2>&1; then
+        return 0
+    else
+        rc=$?
+    fi
+    [[ $rc == 1 && -s $stage/$direction.log ]] || {
+        cat "$stage/$direction.log" >&2
+        die "patch check failed unexpectedly: $name"
+    }
+    if grep -Ev '^error: (patch failed: .+:[0-9]+|.+: (patch does not apply|does not exist in index|already exists in index|already exists in working directory|wrong type)|the patch applies to .+, which does not match the current contents\.|the patch applies to an empty .+ but it is not empty)$' "$stage/$direction.log" >&2; then
+        die "patch check failed unexpectedly: $name"
+    else
+        [[ $? == 1 ]] || die "could not classify patch check: $name"
+    fi
+    return 1
+}
+
 for patch in "${patches[@]}"; do
     name=${patch##*/}
-    printf 'Applying patches/%s\n' "$name"
+    printf 'Checking patches/%s\n' "$name"
+    require_clean "before patch: $name"
+    before=$(g rev-parse HEAD)
     first=$(head -n 1 -- "$patch")
+    diff=$patch
+    mail=false
     if [[ $first =~ ^From[[:space:]] || $first =~ ^(From|Date|Subject|Message-Id|Message-ID): ]]; then
-        g am --no-3way -- "$patch" || die "mail patch did not apply: $name"
-    else
-        g apply --index -- "$patch" || die "raw diff did not apply: $name"
-        g commit -m "Apply patches/$name"
+        mail=true
+        mkdir "$stage/mail"
+        count=$(g mailsplit -b -o"$stage/mail" -- "$patch") || die "invalid mail patch: $name"
+        [[ $count == 1 ]] || die "expected a single mail patch: $name"
+        diff="$stage/mail.diff"
+        g mailinfo "$stage/mail.message" "$diff" < "$stage/mail/0001" > "$stage/mail.info" || die "invalid mail patch: $name"
+        rm -r -- "$stage/mail"
     fi
+    g apply --numstat -- "$diff" > "$stage/numstat" && [[ -s $stage/numstat ]] || die "invalid or empty patch: $name"
+    forward=false reverse=false
+    if check_patch forward; then forward=true; fi
+    if check_patch reverse --reverse; then reverse=true; fi
+    if $forward && ! $reverse; then
+        if $mail; then
+            if ! g am --no-3way -- "$patch"; then
+                g am --abort || die "failed to abort mail patch: $name"
+                die "mail patch failed after successful check: $name"
+            fi
+        else
+            if ! g apply --index -- "$patch" || ! g commit -m "Apply patches/$name"; then
+                g reset --hard "$before"
+                die "raw diff failed after successful check: $name"
+            fi
+        fi
+        status=applied
+    elif ! $forward && $reverse; then
+        status=already-applied
+    elif $forward && $reverse; then
+        status=ambiguous-skipped
+        printf 'Ambiguous patch (both checks passed): %s\n' "$name" >&2
+    else
+        status=conflict-skipped
+        cat "$stage/forward.log" "$stage/reverse.log" >&2
+    fi
+    require_clean "after patch: $name"
+    if [[ $status != applied ]]; then
+        [[ $(g rev-parse HEAD) == "$before" ]] || die "unexpected commit after skipped patch: $name"
+    fi
+    printf '%s: %s\n' "$name" "$status"
     digest=$(sha256sum < "$patch")
-    printf '%s\t%s\n' "$name" "${digest%% *}" >> "$stage/patches.tsv"
+    printf '%s\t%s\t%s\n' "$name" "${digest%% *}" "$status" >> "$stage/patches.tsv"
 done
 
 g rev-parse HEAD > "$stage/source-sha.txt"
 g rev-parse 'HEAD^{tree}' > "$stage/source-tree.txt"
-[[ -z $(g status --porcelain) ]] || die 'unexpected changes after source preparation'
+require_clean 'after source preparation'
 cp -- "$stage/"{mesa-sha.txt,source-sha.txt,source-tree.txt,mrs.tsv,patches.tsv} "$out/"
