@@ -2,7 +2,7 @@ name: Turnip for Android
 
 on:
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '17,47 * * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -17,6 +17,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      should_build: ${{ steps.plan.outputs.should_build }}
       bundle_id: ${{ steps.upload.outputs.artifact-id }}
       release_tag: ${{ steps.plan.outputs.release_tag }}
       previous_release_id: ${{ steps.plan.outputs.previous_release_id }}
@@ -35,11 +36,21 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/turnip-$RELEASE_DAY-R" --jq '.[].ref' > "$RUNNER_TEMP/tags.txt"
           python3 - <<'PY'
           import json, os, re
+          from datetime import datetime, timedelta, timezone
           from pathlib import Path
           temporary = Path(os.environ["RUNNER_TEMP"])
           releases = [json.loads(line) for line in (temporary / "releases.jsonl").read_text().splitlines()]
-          published = [r for r in releases if not r["draft"] and r.get("published_at")]
-          last = max(published, key=lambda r: (r["published_at"], r["id"]), default=None)
+          published = [r for r in releases if not r["draft"]]
+          def published_at(r):
+              return datetime.strptime(r["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+          last = max(published, key=lambda r: (published_at(r), r["id"]), default=None)
+          if os.environ["GITHUB_EVENT_NAME"] == "schedule" and last:
+              next_build = published_at(last) + timedelta(hours=6)
+              if datetime.now(timezone.utc) < next_build:
+                  print(f"Last release: {last['published_at']}. Skipping until {next_build:%Y-%m-%dT%H:%M:%SZ}.")
+                  with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                      out.write("should_build=false\n")
+                  raise SystemExit(0)
           previous = ""
           if last:
               matches = re.findall(r"(?m)^(?:- )?Mesa: \[`?([0-9a-f]{7,40})`?\]\(https://gitlab\.freedesktop\.org/mesa/mesa/-/commit/([0-9a-f]{40})\)[ \t]*\r?$", last.get("body") or "")
@@ -54,25 +65,31 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a") as out:
               out.write(f"PREVIOUS_MESA_SHA={previous}\nRELEASE_TAG={tag}\n")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("should_build=true\n")
               out.write(f"release_tag={tag}\n")
               out.write(f"previous_release_id={last['id'] if last else 0}\n")
           PY
 
       - name: Fetch Mesa and apply the configured MRs and patches
+        if: steps.plan.outputs.should_build == 'true'
         run: bash scripts/prepare-source.sh "$RUNNER_TEMP/mesa" "$RUNNER_TEMP/manifest"
 
       - name: Install Android NDK and build dependencies
+        if: steps.plan.outputs.should_build == 'true'
         run: bash scripts/install-deps.sh
 
       - name: Build ARM64 KGSL driver
+        if: steps.plan.outputs.should_build == 'true'
         run: bash scripts/build-turnip.sh "$RUNNER_TEMP/mesa" "$RUNNER_TEMP/build" "$RUNNER_TEMP/libvulkan_freedreno.so"
 
       - name: Package the driver and generate release notes
+        if: steps.plan.outputs.should_build == 'true'
         run: |
           python3 scripts/package.py --mesa "$RUNNER_TEMP/mesa" \
             --manifest "$RUNNER_TEMP/manifest" --driver "$RUNNER_TEMP/libvulkan_freedreno.so" --out dist
 
       - name: Save release bundle
+        if: steps.plan.outputs.should_build == 'true'
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -86,7 +103,7 @@ jobs:
 
   release:
     needs: build
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    if: needs.build.outputs.should_build == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
