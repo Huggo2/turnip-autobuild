@@ -1,0 +1,124 @@
+name: Turnip for Android
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: turnip-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    outputs:
+      bundle_id: ${{ steps.upload.outputs.artifact-id }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      previous_release_id: ${{ steps.plan.outputs.previous_release_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Plan release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export RELEASE_DAY=$(date -u +%d.%m.%Y)
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[] | @json' > "$RUNNER_TEMP/releases.jsonl"
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/turnip-$RELEASE_DAY-R" --jq '.[].ref' > "$RUNNER_TEMP/tags.txt"
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          temporary = Path(os.environ["RUNNER_TEMP"])
+          releases = [json.loads(line) for line in (temporary / "releases.jsonl").read_text().splitlines()]
+          published = [r for r in releases if not r["draft"] and r.get("published_at")]
+          last = max(published, key=lambda r: (r["published_at"], r["id"]), default=None)
+          previous = ""
+          if last:
+              matches = re.findall(r"(?m)^(?:- )?Mesa: \[`?([0-9a-f]{7,40})`?\]\(https://gitlab\.freedesktop\.org/mesa/mesa/-/commit/([0-9a-f]{40})\)[ \t]*\r?$", last.get("body") or "")
+              if len(matches) != 1 or not matches[0][1].startswith(matches[0][0]):
+                  raise SystemExit("Previous published release has no unique valid Mesa commit marker")
+              previous = matches[0][1]
+          tags = [r["tag_name"] for r in releases]
+          tags += [ref.removeprefix("refs/tags/") for ref in (temporary / "tags.txt").read_text().splitlines()]
+          prefix = "turnip-" + os.environ["RELEASE_DAY"] + "-R"
+          revisions = [int(m[1]) for tag in tags if (m := re.fullmatch(re.escape(prefix) + r"([1-9][0-9]*)", tag))]
+          tag = prefix + str(max(revisions, default=0) + 1)
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              out.write(f"PREVIOUS_MESA_SHA={previous}\nRELEASE_TAG={tag}\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"release_tag={tag}\n")
+              out.write(f"previous_release_id={last['id'] if last else 0}\n")
+          PY
+
+      - name: Fetch Mesa and apply the configured MRs and patches
+        run: bash scripts/prepare-source.sh "$RUNNER_TEMP/mesa" "$RUNNER_TEMP/manifest"
+
+      - name: Install Android NDK and build dependencies
+        run: bash scripts/install-deps.sh
+
+      - name: Build ARM64 KGSL driver
+        run: bash scripts/build-turnip.sh "$RUNNER_TEMP/mesa" "$RUNNER_TEMP/build" "$RUNNER_TEMP/libvulkan_freedreno.so"
+
+      - name: Package the driver and generate release notes
+        run: |
+          python3 scripts/package.py --mesa "$RUNNER_TEMP/mesa" \
+            --manifest "$RUNNER_TEMP/manifest" --driver "$RUNNER_TEMP/libvulkan_freedreno.so" --out dist
+
+      - name: Save release bundle
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: turnip-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            dist/Turnip-*.zip
+            dist/release-notes.md
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    needs: build
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.build.outputs.bundle_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-assets
+          digest-mismatch: error
+
+      - name: Verify the assets and create a new release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+          PREVIOUS_RELEASE_ID: ${{ needs.build.outputs.previous_release_id }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-assets"
+          shopt -s nullglob dotglob
+          entries=(*)
+          [[ ${#entries[@]} == 2 && "$RELEASE_TAG" =~ ^turnip-[0-9]{2}\.[0-9]{2}\.[0-9]{4}-R[1-9][0-9]*$ ]]
+          version=${RELEASE_TAG#turnip-}
+          asset=Turnip-$version.zip
+          for file in "$asset" release-notes.md; do
+            [[ -f "$file" && ! -L "$file" && -s "$file" ]]
+          done
+          latest_id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[] | @json' |
+            jq -s 'map(select(.draft == false and .published_at != null)) | max_by([.published_at,.id]).id // 0')
+          [[ "$latest_id" == "$PREVIOUS_RELEASE_ID" ]] || { echo 'Release history has changed; re-run all jobs.' >&2; exit 1; }
+          [[ $(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" --jq length) == 0 ]]
+          gh release create "$RELEASE_TAG" "$asset" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Turnip ${version/-/ }" --notes-file release-notes.md

@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Artem Peshkov <slimstalker@gmail.com>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] tu/kgsl: Align BOs to 64K on a8xx
+
+Align driver-selected BO addresses to work around an a8xx MMU erratum. Keep application-selected addresses unchanged.
+
+Closes: https://gitlab.freedesktop.org/mesa/mesa/-/issues/16460
+
+Generated-by: LLM
+---
+ src/freedreno/vulkan/tu_knl_kgsl.cc | 14 ++++++++++----
+ 1 file changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index dcd675a..3934e7d 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -264,8 +264,14 @@ kgsl_sparse_vma_map(struct tu_device *dev,
+ }
+ 
+ static uint32_t
+-kgsl_align_flag(uint64_t align)
++kgsl_align_flag(struct tu_device *dev, uint64_t align, uint64_t client_iova)
+ {
++   /* Align driver-selected a8xx BO addresses to work around an MMU erratum.
++    * Keep explicit client IOVAs unchanged.
++    */
++   if (dev->physical_device->info->chip >= 8 && !client_iova)
++      align = MAX2(align, 1 << 16);
++
+    if (align > os_page_size) {
+       /* kgsl treats the alignment as a hint and will round it down, but
+        * at least with current behavior, a 64K alignment and 1 MB alignment
+@@ -332,7 +338,7 @@ kgsl_bo_init(struct tu_device *dev,
+    if (flags & TU_BO_ALLOC_REPLAYABLE)
+       kgsl_flags |= KGSL_MEMFLAGS_USE_CPU_MAP;
+ 
+-   kgsl_flags |= kgsl_align_flag(align);
++   kgsl_flags |= kgsl_align_flag(dev, align, client_iova);
+ 
+    /* Forcing everything in the first 4GB is overkill, but we don't have many
+     * other options here since we don't control iova addresses and kgsl
+@@ -449,7 +455,7 @@ kgsl_bo_init_dmabuf(struct tu_device *dev,
+    };
+    int ret;
+ 
+-   req.flags |= kgsl_align_flag(align);
++   req.flags |= kgsl_align_flag(dev, align, 0);
+ 
+    ret = safe_ioctl(dev->physical_device->local_fd,
+                     IOCTL_KGSL_GPUOBJ_IMPORT, &req);
+@@ -590,7 +596,7 @@ kgsl_sparse_vma_init(struct tu_device *dev,
+    if (!(flags & TU_SPARSE_VMA_MAP_ZERO))
+       req.flags |= KGSL_MEMFLAGS_VBO_NO_MAP_ZERO;
+ 
+-   req.flags |= kgsl_align_flag(align);
++   req.flags |= kgsl_align_flag(dev, align, client_iova);
+ 
+    int ret;
+ 
+-- 
+2.56.1
+
