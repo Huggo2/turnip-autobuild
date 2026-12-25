@@ -177,5 +177,6 @@ done
 
 g rev-parse HEAD > "$stage/source-sha.txt"
 g rev-parse 'HEAD^{tree}' > "$stage/source-tree.txt"
+g rev-parse 'HEAD:src/freedreno' > "$stage/freedreno-tree.txt"
 require_clean 'after source preparation'
-cp -- "$stage/"{mesa-sha.txt,source-sha.txt,source-tree.txt,mrs.tsv,patches.tsv} "$out/"
+cp -- "$stage/"{mesa-sha.txt,source-sha.txt,source-tree.txt,freedreno-tree.txt,mrs.tsv,patches.tsv} "$out/"

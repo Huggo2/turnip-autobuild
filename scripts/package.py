@@ -55,8 +55,7 @@ def changelog(mesa, base):
     require(re.fullmatch("[0-9a-f]{40}", previous), "invalid PREVIOUS_MESA_SHA")
     require(subprocess.run(["git", "-C", str(mesa), "merge-base", "--is-ancestor", previous, base]).returncode == 0,
             "previous Mesa revision is not an ancestor of current Mesa main")
-    log = git(mesa, "log", "--format=%H%x09%s", previous + ".." + base, "--", "src/freedreno",
-              "src/gallium/drivers/freedreno", "src/gallium/winsys/freedreno")
+    log = git(mesa, "log", "--format=%H%x09%s", previous + ".." + base, "--", "src/freedreno")
     if not log:
         return ["No upstream Freedreno/Turnip changes since the previous build."]
     changes = []

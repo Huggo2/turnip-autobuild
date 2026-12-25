@@ -23,10 +23,9 @@ def rows(name, columns):
 
 
 inputs = {
-    "mesa": sha(manifest / "mesa-sha.txt"),
+    "freedreno": sha(manifest / "freedreno-tree.txt"),
     "mrs": rows("mrs.tsv", ("iid", "status", "head_sha")),
     "patches": rows("patches.tsv", ("filename", "sha256", "status")),
-    "tree": sha(manifest / "source-tree.txt"),
     "workflow": hashlib.sha256((scripts.parent / ".github/workflows/build.yml").read_bytes()).hexdigest(),
     "scripts": [[path.name, hashlib.sha256(path.read_bytes()).hexdigest()] for path in sorted(scripts.iterdir()) if path.is_file()],
 }
