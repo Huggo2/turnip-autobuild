@@ -1,0 +1,32 @@
+From 9fc379309688c438f311a9c2f0f265fd0bb3decd Mon Sep 17 00:00:00 2001
+From: Artem Peshkov <slimstalker@gmail.com>
+Date: Wed, 30 Dec 2026 12:40:01 +0100
+Subject: [PATCH] tu: use weak references for the device pipeline cache
+
+The device pipeline cache keeps a strong reference to each cached
+object, even after the pipelines using it have been destroyed.
+
+Use the common weak-reference mode, as RADV and ANV do. This keeps
+live shaders shareable without retaining unused objects for the entire
+lifetime of the device. Application-provided caches and disk-cache
+policy are unchanged.
+
+Co-authored-by: airidosas252 <airidaslideikis@gmail.com>
+Assisted-by: LLM
+---
+ src/freedreno/vulkan/tu_device.cc | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index f113cd599f17c4cd2c5ec804b2429faf1dc920b1..502283a7acb0b3ce6ed99fdb726cad78d34f176c 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3010,7 +3010,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+ 
+    struct tu6_global *global = NULL;
+    uint32_t global_size = sizeof(struct tu6_global);
+-   struct vk_pipeline_cache_create_info pcc_info = { };
++   struct vk_pipeline_cache_create_info pcc_info = { .weak_ref = true };
+ 
+    for (unsigned i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
+       const VkDeviceQueueCreateInfo *queue_create =

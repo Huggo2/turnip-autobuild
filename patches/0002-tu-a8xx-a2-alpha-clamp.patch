@@ -563,14 +563,12 @@ diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.
 index c383d49f1e2cfb7c6e3828d3dc7c27502246c9bb..826652f2b85ca5aa09216ceb09d6f59d14e5b42d 100644
 --- a/src/freedreno/vulkan/tu_shader.cc
 +++ b/src/freedreno/vulkan/tu_shader.cc
-@@ -22,6 +22,7 @@
+@@ -22,4 +22,5 @@
  #include "tu_descriptor_set.h"
  #include "tu_device.h"
  #include "tu_lrz.h"
 +#include "tu_nir_a2_alpha_workaround.h"
  #include "tu_pipeline.h"
- #include "tu_rmv.h"
- #include "tu_sampler.h"
 @@ -613,6 +614,28 @@ build_bindless(struct tu_device *dev, nir_builder *b,
     return bindless_resource_ir3(b, set, desc_offset, can_speculate_descriptor);
  }
