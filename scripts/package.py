@@ -125,7 +125,7 @@ def package(mesa, manifest, driver, out):
                 and title.strip(),
                 "invalid MR in source manifest")
         title = re.sub(r"([\\`*_{}\[\]])", r"\\\1", html.escape(title, quote=False)).replace("@", "&#64;")
-        mr_notes.append(f"- [!{iid}]({url}) — {title} ({status}) · [head `{sha[:12]}`]({MESA_URL}/-/commit/{sha})")
+        mr_notes.append(f"- [!{iid}]({url}) — {title} ({status}) <!-- MR head: {sha} -->")
     patch_notes = []
     patch_statuses = {"applied": "applied", "already-applied": "already applied (skipped)",
                       "conflict-skipped": "**conflict — skipped**",
@@ -155,14 +155,14 @@ def package(mesa, manifest, driver, out):
         "", "### Mesa upstream changes compared to previous build", *changes,
         "", "### Merge requests", *(mr_notes or ["None."]), "",
         "### Patches", *(patch_notes or ["None."]), "",
-        "<details><summary>Build details</summary>", "",
+        "<!--",
         f"- Build inputs: `{fingerprint}`",
         f"- Prepared commit: `{head}` · tree `{tree}`",
         f"- NDK: `{ndk_rev[1]}` · SDK: `{sdk}`", *recipe_rows,
         "",
         "Driver code by Mesa contributors; see "
         f"[Mesa license information]({MESA_URL}/-/blob/{base}/docs/license.rst) and "
-        f"[license texts]({MESA_URL}/-/tree/{base}/licenses).", "", "</details>", ""]
+        f"[license texts]({MESA_URL}/-/tree/{base}/licenses).", "", "-->", ""]
     out.mkdir(parents=True, exist_ok=True)
     require(not any(out.iterdir()), "output directory must be empty")
     with tempfile.TemporaryDirectory(dir=out) as tmp:
